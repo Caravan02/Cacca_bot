@@ -52,7 +52,7 @@ except sqlite3.Error as e:
 sheets_handler = GoogleSheetsCazzi.GoogleSheetsHandler(GOOGLE_SHEETS_CREDENTIALS_FILE, SPREADSHEET_URL)
 
 # Nomi sensati per i valori ritornati nelle conversazioni
-CACCA_CONFERMA, JOIN_NOME, JOIN_FUSO, JOIN_CITTA, JOIN_STATO, SETDATO_DATO, SETDATO_CAMBIA, RMCACCA_RIMUOVI, ABBANDONA_SI, SUDO_MENU, SUDO_RMCACCA_SCEGLI, SUDO_RMCACCA_RIMUOVI, SUDO_ADDCACCA_MESSAGGIO, SUDO_ADDCACCA_CONFERMA, SUDO_ADDCACCA_SI, SUDO_RMADMIN_DECLASSA, SUDO_ADDADMIN_PROMUOVI, SUDO_RMUSER_RIMUOVI = range(18)
+CACCA_CONFERMA, JOIN_NOME, JOIN_FUSO, JOIN_CITTA, JOIN_STATO, SETDATO_DATO, SETDATO_CAMBIA, RMCACCA_RIMUOVI, ABBANDONA_SI, SUDO_MENU, SUDO_RMCACCA_SCEGLI, SUDO_RMCACCA_RIMUOVI, SUDO_ADDCACCA_MESSAGGIO, SUDO_ADDCACCA_CONFERMA, SUDO_ADDCACCA_SI, SUDO_RMADMIN_DECLASSA, SUDO_ADDADMIN_PROMUOVI, SUDO_RMUSER_RIMUOVI, SUDO_SCIACQUONE = range(19)
 
 
 # Comandi Bot
@@ -759,7 +759,7 @@ async def sudo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if(await HelpersCazzi.check_admin(update, cursor)):
             context.user_data["eliminare"]=[update.message.message_id]
             # Menu delle opzioni disponibili
-            keyboard=[['Rimuovere una cacca', 'Aggiungere una cacca'],['Declassare admin', 'Nominare admin'], ['Rimuovere un cagatore', 'Annulla']]
+            keyboard=[['Rimuovere una cacca', 'Aggiungere una cacca'], ['Declassare admin', 'Nominare admin'], ['Rimuovere un cagatore', 'Tirare lo sciacquone'], ['Annulla']]
 
             mess=await update.message.reply_text(
                 "Cosa vuoi fare? (/annulla in ogni momento per annullare)",
@@ -1141,6 +1141,57 @@ async def sudo_rmuser_rimuovi(update: Update, context: ContextTypes.DEFAULT_TYPE
         return ConversationHandler.END
 
 
+# Inserisci tutte le cacche nella tabella cagatori nello spreadheet
+async def sudo_sciacquone(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if(update.message):
+        LoggingCazzi.log_user_activity(update, "SUDO_SCIACQUONE", f"Messaggio: {update.message.text[:50]}...")
+        context.user_data["eliminare"].append(update.message.message_id)
+
+        ultime_cacche=cursor.execute("select nome, giorno, ora, citta, stato, altitudine, velocita from cacche").fetchall()
+        if(ultime_cacche):
+            keyboard=[["Sì", "No"]]
+            messaggio=f"Le cacche in coda sono:\n\n"
+            for cacca in ultime_cacche:
+                messaggio+=f"{cacca}\n"
+            messaggio+="\nVuoi davvero tirare lo sciacquone e inserire tutte le cacche nello spreadsheet? Non sarà più possibile cancellarle con /rmcacca o /sudo.\n"
+            mess=await update.message.reply_text(
+                messaggio, reply_markup=ReplyKeyboardMarkup(
+                    keyboard, one_time_keyboard=True, resize_keyboard=True, selective=True
+                ),
+            )
+            logging.info(f"Mandato messaggio con le cacche in coda e chiesta conferma.")
+            context.user_data["cacche"]=ultime_cacche
+            context.user_data["eliminare"].append(mess.message_id)
+            return SUDO_SCIACQUONE
+        else:
+            await update.message.reply_text("Il cesso è vuoto (non ci sono cacche in coda).")
+            logging.info("Non ci sono cacche nella tabella cacche.")
+            logging.info("-"*50)
+            return ConversationHandler.END
+
+# Procede con l'inserimento
+async def sudo_sciacquone_ok(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if(update.message):
+        LoggingCazzi.log_user_activity(update, "SUDO_SCIACQUONE_OK", f"Messaggio: {update.message.text[:50]}...")
+        context.user_data["eliminare"].append(update.message.message_id)
+        
+        # Inserisce cacche nello spreadsheet
+        cacche=context.user_data["cacche"]
+        sheets_handler.connect()
+        if not sheets_handler.append_data(cacche):
+            sheets_handler.logger.error("Errore: cacche non aggiunte.")
+            await context.bot.send_message(chat_id=update.message.chat_id, text="Errore nell'inserimento. Riprovare.", reply_markup=ReplyKeyboardRemove())
+        else:
+            cursor.execute("delete from cacche")
+            conn.commit()
+            logging.info("Inserite tutte le cacche nello spreadsheet e coda svuotata.")
+            await context.bot.delete_messages(chat_id=update.message.chat_id, message_ids=context.user_data["eliminare"])
+            await context.bot.send_message(chat_id=update.message.chat_id, text="È stato tirato lo sciacquone. Tutte le cacche sono state inserite nello spreadsheet.", reply_markup=ReplyKeyboardRemove())
+        context.user_data.clear() # Pulisce i dati raccolti
+        logging.info("-"*50)
+        return ConversationHandler.END
+
+
 # /annulla
 async def sudo_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE):
     LoggingCazzi.log_user_activity(update, "SUDO_ANNULLA", f"Messaggio: {update.message.text[:50]}")
@@ -1222,6 +1273,7 @@ def main():
                             MessageHandler(filters.Regex("^Declassare admin$"), sudo_rmadmin),
                             MessageHandler(filters.Regex("^Nominare admin$"), sudo_addadmin),
                             MessageHandler(filters.Regex("^Rimuovere un cagatore$"), sudo_rmuser),
+                            MessageHandler(filters.Regex("^Tirare lo sciacquone$"), sudo_sciacquone),
                             MessageHandler(filters.TEXT, sudo_annulla)],
 
                 SUDO_RMCACCA_SCEGLI: [MessageHandler(filters.TEXT & ~filters.COMMAND, sudo_rmcacca_scegli), MessageHandler(filters.TEXT, sudo_annulla)],
@@ -1236,6 +1288,8 @@ def main():
                 SUDO_ADDADMIN_PROMUOVI: [MessageHandler(filters.TEXT & ~filters.COMMAND, sudo_addadmin_promuovi), MessageHandler(filters.COMMAND, sudo_annulla)],
 
                 SUDO_RMUSER_RIMUOVI: [MessageHandler(filters.TEXT & ~filters.COMMAND, sudo_rmuser_rimuovi), MessageHandler(filters.COMMAND, sudo_annulla)],
+
+                SUDO_SCIACQUONE: [MessageHandler(filters.Regex("(?i)^(sì|si|y|s)$"), sudo_sciacquone_ok), MessageHandler(filters.TEXT, sudo_annulla)],
 
             },
             fallbacks=[MessageHandler(filters.TEXT, annulla)],
